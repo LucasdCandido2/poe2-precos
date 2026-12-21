@@ -11,7 +11,8 @@ export interface Indice { versao: 1; ligas: string[]; arquivos: Record<string, s
 
 const API = "https://poe.ninja/poe2/api/economy/";
 export const URL_LIGAS = API + "leagues";
-const CAMBIO = ["Currency", "Fragments", "Abyss", "UncutGems", "LineageSupportGems", "Essences", "SoulCores", "Idols", "Runes", "Ritual", "Expedition", "Delirium", "Breach", "Verisium"];
+// Forgemarks: as Sanguar (Resin, Thread, Oil) e os Bloodvials da liga; sem ele o cartão dizia "não tenho o preço" (21/12).
+const CAMBIO = ["Currency", "Fragments", "Abyss", "UncutGems", "LineageSupportGems", "Essences", "SoulCores", "Idols", "Runes", "Ritual", "Expedition", "Delirium", "Breach", "Verisium", "Forgemarks"];
 const UNICOS = ["UniqueWeapons", "UniqueArmours", "UniqueAccessories", "UniqueFlasks", "UniqueCharms", "UniqueJewels"];
 const url = (caminho: string, liga: string, tipo: string) => `${API}${caminho}/overview?league=${encodeURIComponent(liga)}&type=${tipo}`;
 
@@ -76,5 +77,7 @@ export async function coletar(liga: string, buscar: (url: string) => Promise<unk
     }
   }
   if (falhas * 2 >= CAMBIO.length + UNICOS.length) throw new Error(`poe.ninja falhou em ${falhas} pedidos`);
-  return montarTabela(liga, agora().toISOString(), cambio, unicos);
+  const t = montarTabela(liga, agora().toISOString(), cambio, unicos);
+  if (!t.moedas["Divine Orb"]) throw new Error("poe.ninja não mandou o câmbio das moedas"); // sem ele, anúncio em divine some da conta
+  return t;
 }
