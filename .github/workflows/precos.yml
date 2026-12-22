@@ -20,12 +20,27 @@ jobs:
         with:
           node-version: 24
       - run: node coletar.ts out
+      # O que está publicado no ramo "precos", em anterior/: o mercado.ts lê dele o mercado-*.json (o raw do GitHub dava 404
+      # passageiro e a coleta recomeçava do zero), e o publicar repõe o que esta rodada não gravou.
+      # Sem o ramo (primeira vez; o ls-remote sai com 2): segue sem anterior. Com o ramo e o clone falhando, o passo falha e nada
+      # é publicado: publicar sem os mercado-*.json anteriores apagaria o histórico, e os preços da hora anterior ficam no ar.
+      - name: anterior
+        run: |
+          rc=0; git ls-remote --exit-code --heads "https://github.com/${GITHUB_REPOSITORY}.git" precos > /dev/null || rc=$?
+          if [ "$rc" = 2 ]; then mkdir anterior; else git clone -q --depth 1 --branch precos "https://github.com/${GITHUB_REPOSITORY}.git" anterior; fi
+      # O câmbio oficial do jogo. Falhou ou demorou: os preços saem assim mesmo, e o mercado-*.json anterior continua no ar.
+      - run: node mercado.ts out anterior
+        continue-on-error: true
+        timeout-minutes: 8
       # O ramo "precos" tem sempre um commit só: é descartável, e o repositório não cresce a cada hora.
+      # O mercado-*.json que esta rodada não gravou vem do anterior/, só de liga que o poe.ninja ainda lista ou com dado novo
+      # em 14 dias (repor.ts): liga antiga sai do ramo. Se o repor.ts falhar, nada é publicado.
       - name: publicar
         working-directory: out
         env:
           TOKEN: ${{ github.token }}
         run: |
+          node ../repor.ts ../anterior
           git init -q -b precos
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
