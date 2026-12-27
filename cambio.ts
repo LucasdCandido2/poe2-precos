@@ -9,13 +9,18 @@ export const EX = "Metadata/Items/Currency/CurrencyAddModToRare";
 export const DV = "Metadata/Items/Currency/CurrencyModValues";
 export const CH = "Metadata/Items/Currency/CurrencyRerollRare";
 
-/** dia: "AAAA-MM-DD" em UTC. div: [ex, divine] trocados no par EX–DV; chaos: [ex, chaos] no par EX–CH; itens: nome → [valor em ex, unidades]. */
-export interface DiaMercado { dia: string; horas: number; div: [number, number]; chaos: [number, number]; itens: Record<string, [number, number]> }
+export type Moeda = "ex" | "dv" | "ch";
+/** Por moeda: nome → { moeda: [quanto se pagou nela, unidades] }, com os lotes baratos pagos em divine, que o itens descarta. */
+export type PorMoeda = Record<string, Partial<Record<Moeda, [number, number]>>>;
+/** dia: "AAAA-MM-DD" em UTC. div: [ex, divine] trocados no par EX–DV; chaos: [ex, chaos] no par EX–CH; itens: nome → [valor em ex, unidades].
+ *  moedas: só nos DIAS_MOEDA mais novos (a revenda, app/revenda.ts), para o arquivo não triplicar. */
+export interface DiaMercado { dia: string; horas: number; div: [number, number]; chaos: [number, number]; itens: Record<string, [number, number]>; moedas?: PorMoeda }
 /** ate: a última hora somada (unix s, múltiplo de 3600). dias: do mais velho ao mais novo, até 14. */
 export interface Mercado { versao: 1; liga: string; ate: number; dias: DiaMercado[] }
-export type ResumoHora = Pick<DiaMercado, "div" | "chaos" | "itens">;
+export type ResumoHora = Pick<DiaMercado, "div" | "chaos" | "itens"> & { moedas: PorMoeda };
 
 const HORA = 3600, DIAS = 14, POR_VEZ = 48;
+export const DIAS_MOEDA = 3;
 type Solto = Record<string, unknown>;
 const obj = (v: unknown): Solto => (typeof v === "object" && v !== null && !Array.isArray(v) ? v as Solto : {});
 const lista = (v: unknown): Solto[] => (Array.isArray(v) ? v.map(obj) : []);
@@ -35,7 +40,7 @@ export function resumirHora(resposta: unknown, liga: string, nomes: Record<strin
     const [a, b] = Array.isArray(m.market_pair) ? m.market_pair : [], vol = obj(m.volume_traded);
     if (m.league === liga && texto(a) && texto(b) && numero(vol[a]) && numero(vol[b]) && vol[a] > 0 && vol[b] > 0) pares.push([a, vol[a], b, vol[b]]);
   }
-  const r: ResumoHora = { div: [0, 0], chaos: [0, 0], itens: {} };
+  const r: ResumoHora = { div: [0, 0], chaos: [0, 0], itens: {}, moedas: {} };
   // Taxas: só os pares com o exalted. Divine–chaos não entra; as duas já saem em ex.
   for (const [a, va, b, vb] of pares) {
     const [moeda, vm, vex] = a === EX ? [b, vb, va] : b === EX ? [a, va, vb] : ["", 0, 0];
@@ -45,11 +50,12 @@ export function resumirHora(resposta: unknown, liga: string, nomes: Record<strin
   const taxa: Record<string, number> = { [EX]: 1 };
   if (r.div[1]) taxa[DV] = r.div[0] / r.div[1];
   if (r.chaos[1]) taxa[CH] = r.chaos[0] / r.chaos[1];
-  const MOEDAS = [EX, DV, CH];
+  const MOEDAS = [EX, DV, CH], CHAVE: Record<string, Moeda> = { [EX]: "ex", [DV]: "dv", [CH]: "ch" };
   for (const [a, va, b, vb] of pares) {
     if (MOEDAS.includes(a) === MOEDAS.includes(b)) continue; // taxa, ou item por item
     const [item, un, moeda, vm] = MOEDAS.includes(b) ? [a, va, b, vb] : [b, vb, a, va];
     const nome = nomes[item];
+    if (nome) { const k = CHAVE[moeda], p = (r.moedas[nome] ??= {}); p[k] = somar(p[k] ?? [0, 0], [vm, un]); }
     // 1 divine é a menor fração: o lote barato pago em divine sai muito acima do preço.
     if (!nome || !taxa[moeda] || (moeda === DV && vm / un < 1)) continue;
     r.itens[nome] = somar(r.itens[nome] ?? [0, 0], [vm * taxa[moeda], un]);
@@ -70,9 +76,19 @@ export function somarHora(m: Mercado, hora: number, r: ResumoHora): Mercado {
     const [ex, un] = somar(novo.itens[nome] ?? [0, 0], v);
     novo.itens[nome] = [Math.round(ex * 1000) / 1000, un];
   }
-  const dias = velho ? m.dias.map(d => (d === velho ? novo : d)) : [...m.dias, novo];
-  return { ...m, ate: hora, dias: dias.slice(-DIAS) };
+  const moedas: PorMoeda = { ...base.moedas };
+  for (const [nome, v] of Object.entries(r.moedas)) {
+    const p = { ...moedas[nome] };
+    for (const k of Object.keys(v) as Moeda[]) p[k] = somar(p[k] ?? [0, 0], v[k]!);
+    moedas[nome] = p;
+  }
+  if (Object.keys(moedas).length) novo.moedas = moedas;
+  const dias = (velho ? m.dias.map(d => (d === velho ? novo : d)) : [...m.dias, novo]).slice(-DIAS);
+  // Fora dos DIAS_MOEDA mais novos o dia perde o por moeda.
+  return { ...m, ate: hora, dias: dias.map((d, i) => (i < dias.length - DIAS_MOEDA && d.moedas ? semMoedas(d) : d)) };
 }
+
+const semMoedas = ({ moedas: _, ...d }: DiaMercado): DiaMercado => d;
 
 /** null se não for um mercado; dia ou item estragado só some. */
 export function interpretarMercado(json: unknown): Mercado | null {
@@ -82,7 +98,12 @@ export function interpretarMercado(json: unknown): Mercado | null {
     const { dia, horas, div, chaos } = d;
     if (!texto(dia) || !/^\d{4}-\d{2}-\d{2}$/.test(dia) || !numero(horas) || !Number.isInteger(horas) || horas < 1 || !par(div) || !par(chaos)) return [];
     const itens = Object.entries(obj(d.itens)).filter((e): e is [string, [number, number]] => par(e[1]) && e[1][0] > 0 && e[1][1] > 0);
-    return [{ dia, horas, div, chaos, itens: Object.fromEntries(itens) }];
+    const moedas: PorMoeda = {};
+    for (const [nome, v] of Object.entries(obj(d.moedas))) {
+      const p = Object.fromEntries((["ex", "dv", "ch"] as const).flatMap(k => { const x = obj(v)[k]; return par(x) && x[0] > 0 && x[1] > 0 ? [[k, x]] : []; }));
+      if (Object.keys(p).length) moedas[nome] = p;
+    }
+    return [{ dia, horas, div, chaos, itens: Object.fromEntries(itens), ...(Object.keys(moedas).length ? { moedas } : {}) }];
   });
   return { versao: 1, liga: m.liga, ate: m.ate, dias: dias.slice(-DIAS) };
 }
